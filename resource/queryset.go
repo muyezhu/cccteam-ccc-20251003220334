@@ -17,8 +17,21 @@ import (
 	"github.com/go-playground/errors/v5"
 )
 
+type SortDirection string
+
+const (
+	SortAsc  SortDirection = "ASC"
+	SortDesc SortDirection = "DESC"
+)
+
+type Sort struct {
+	Field     accesstypes.Field
+	Direction SortDirection
+}
+
 type QuerySet[Resource Resourcer] struct {
 	keys                   *fieldSet
+	sorts                  []Sort
 	search                 *Search
 	fields                 []accesstypes.Field
 	returnAccessableFields bool
@@ -229,6 +242,34 @@ func (q *QuerySet[Resource]) where() (*Statement, error) {
 	}, nil
 }
 
+func (q *QuerySet[Resource]) orderBy() (string, error) {
+	if len(q.sorts) == 0 {
+		return "", nil
+	}
+
+	clauses := make([]string, 0, len(q.sorts))
+	for _, s := range q.sorts {
+		c, ok := q.rMeta.fieldMap[s.Field]
+		if !ok {
+			return "", errors.Newf("field %s not found in struct", s.Field)
+		}
+		key := c.tag
+
+		var clause string
+		switch q.rMeta.dbType {
+		case SpannerDBType:
+			clause = fmt.Sprintf("`%s` %s", key, s.Direction)
+		case PostgresDBType:
+			clause = fmt.Sprintf(`"%s" %s`, key, s.Direction)
+		default:
+			return "", errors.Newf("unsupported dbType: %s", q.rMeta.dbType)
+		}
+		clauses = append(clauses, clause)
+	}
+
+	return " ORDER BY " + strings.Join(clauses, ", "), nil
+}
+
 func (q *QuerySet[Resource]) SpannerStmt() (*SpannerStatement, error) {
 	if q.rMeta.dbType != SpannerDBType {
 		return nil, errors.Newf("can only use SpannerStmt() with dbType %s, got %s", SpannerDBType, q.rMeta.dbType)
@@ -252,11 +293,16 @@ func (q *QuerySet[Resource]) SpannerStmt() (*SpannerStatement, error) {
 		return nil, errors.Wrap(err, "patcher.Where()")
 	}
 
+	orderBy, err := q.orderBy()
+	if err != nil {
+		return nil, errors.Wrap(err, "patcher.OrderBy()")
+	}
+
 	stmt := spanner.NewStatement(fmt.Sprintf(`
 			SELECT
 				%s
 			FROM %s
-			%s`, columns, q.Resource(), where.SQL,
+			%s%s`, columns, q.Resource(), where.SQL, orderBy,
 	))
 	maps.Insert(stmt.Params, maps.All(where.SpannerParams))
 
@@ -279,12 +325,17 @@ func (q *QuerySet[Resource]) spannerSearchStmt() (*SpannerStatement, error) {
 		return nil, err
 	}
 
+	orderBy, err := q.orderBy()
+	if err != nil {
+		return nil, errors.Wrap(err, "patcher.OrderBy()")
+	}
+
 	stmt := spanner.NewStatement(fmt.Sprintf(`
 			SELECT
 				%s
 			FROM %s
-			%s`,
-		columns, q.Resource(), search.SQL))
+			%s%s`,
+		columns, q.Resource(), search.SQL, orderBy))
 
 	stmt.Params = search.SpannerParams
 
@@ -311,11 +362,16 @@ func (q *QuerySet[Resource]) PostgresStmt() (*PostgresStatement, error) {
 		return nil, errors.Wrap(err, "patcher.Where()")
 	}
 
+	orderBy, err := q.orderBy()
+	if err != nil {
+		return nil, errors.Wrap(err, "patcher.OrderBy()")
+	}
+
 	sql := fmt.Sprintf(`
 			SELECT
 				%s
 			FROM %s
-			%s`, columns, q.Resource(), where.SQL,
+			%s%s`, columns, q.Resource(), where.SQL, orderBy,
 	)
 
 	resolvedSQL, err := substituteSQLParams(where.SQL, where.PostgreSQLParams, Spanner)
@@ -385,6 +441,10 @@ func (q *QuerySet[Resource]) SetWhereClause(qc QueryClause) {
 
 func (q *QuerySet[Resource]) SetFilterAst(ast ExpressionNode) {
 	q.filterAst = ast
+}
+
+func (q *QuerySet[Resource]) SetSorts(sorts ...Sort) {
+	q.sorts = sorts
 }
 
 func moreThan(cnt int, exp ...bool) bool {
