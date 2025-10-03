@@ -49,7 +49,7 @@ func NewQueryDecoder[Resource Resourcer, Request any](resSet *ResourceSet[Resour
 }
 
 func (d *QueryDecoder[Resource, Request]) DecodeWithoutPermissions(request *http.Request) (*QuerySet[Resource], error) {
-	requestedFields, search, currentParsedAST, err := d.parseQuery(request.URL.Query())
+	requestedFields, search, currentParsedAST, sort, err := d.parseQuery(request.URL.Query())
 	if err != nil {
 		return nil, err
 	}
@@ -57,6 +57,7 @@ func (d *QueryDecoder[Resource, Request]) DecodeWithoutPermissions(request *http
 	qSet := NewQuerySet(d.resourceSet.ResourceMetadata())
 	qSet.SetFilterAst(currentParsedAST)
 	qSet.SetSearchParam(search)
+	qSet.SetSort(sort)
 	if len(requestedFields) == 0 {
 		qSet.ReturnAccessableFields(true)
 	} else {
@@ -84,7 +85,7 @@ func (d *QueryDecoder[Resource, Request]) Decode(request *http.Request, userPerm
 	return qSet, nil
 }
 
-func (d *QueryDecoder[Resource, Request]) parseQuery(query url.Values) (columnFields []accesstypes.Field, search *Search, parsedAST ExpressionNode, err error) {
+func (d *QueryDecoder[Resource, Request]) parseQuery(query url.Values) (columnFields []accesstypes.Field, search *Search, parsedAST ExpressionNode, sort *Sort, err error) {
 	if cols := query.Get("columns"); cols != "" {
 		// column names received in the query parameters are a comma separated list of json field names (ie: json tags on the request struct)
 		// we need to convert these to struct field names
@@ -92,7 +93,7 @@ func (d *QueryDecoder[Resource, Request]) parseQuery(query url.Values) (columnFi
 			if field, found := d.requestFieldMapper.StructFieldName(column); found {
 				columnFields = append(columnFields, field)
 			} else {
-				return nil, nil, nil, httpio.NewBadRequestMessagef("unknown column: %s", column)
+				return nil, nil, nil, nil, httpio.NewBadRequestMessagef("unknown column: %s", column)
 			}
 		}
 
@@ -102,7 +103,7 @@ func (d *QueryDecoder[Resource, Request]) parseQuery(query url.Values) (columnFi
 	if filterStr := query.Get("filter"); filterStr != "" {
 		parsedAST, err = d.parseFilterExpression(filterStr)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 
 		delete(query, "filter")
@@ -110,18 +111,26 @@ func (d *QueryDecoder[Resource, Request]) parseQuery(query url.Values) (columnFi
 
 	search, query, err = d.parseFilterParam(query)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 
 	if parsedAST != nil && search != nil {
-		return nil, nil, nil, httpio.NewBadRequestMessagef("cannot use 'filter' parameter alongside 'search' parameter")
+		return nil, nil, nil, nil, httpio.NewBadRequestMessagef("cannot use 'filter' parameter alongside 'search' parameter")
+	}
+
+	if sortStr := query.Get("sort"); sortStr != "" {
+		sort, err = d.parseSortExpression(sortStr)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		delete(query, "sort")
 	}
 
 	if len(query) > 0 {
-		return nil, nil, nil, httpio.NewBadRequestMessagef("unknown query parameters: %v", query)
+		return nil, nil, nil, nil, httpio.NewBadRequestMessagef("unknown query parameters: %v", query)
 	}
 
-	return columnFields, search, parsedAST, nil
+	return columnFields, search, parsedAST, sort, nil
 }
 
 // parseFilterExpression parses the filter string and returns an AST.
@@ -137,6 +146,66 @@ func (d *QueryDecoder[Resource, Request]) parseFilterExpression(filterStr string
 	}
 
 	return ast, nil
+}
+
+// parseSortExpression parses the sort string and returns a Sort struct.
+// Sort format: "field1:asc,field2:desc" or just "field1,field2" (default asc)
+func (d *QueryDecoder[Resource, Request]) parseSortExpression(sortStr string) (*Sort, error) {
+	if sortStr == "" {
+		return nil, nil
+	}
+
+	sort := &Sort{
+		Fields: make([]SortField, 0),
+	}
+
+	// Split by comma to get individual sort fields
+	for sortPart := range strings.SplitSeq(sortStr, ",") {
+		sortPart = strings.TrimSpace(sortPart)
+		if sortPart == "" {
+			continue
+		}
+
+		var jsonFieldName string
+		var direction SortDirection = SortAsc // default to ascending
+
+		// Check if direction is specified
+		if strings.Contains(sortPart, ":") {
+			parts := strings.Split(sortPart, ":")
+			if len(parts) != 2 {
+				return nil, httpio.NewBadRequestMessagef("invalid sort format: %s", sortPart)
+			}
+			jsonFieldName = strings.TrimSpace(parts[0])
+			dirStr := strings.ToLower(strings.TrimSpace(parts[1]))
+			
+			switch dirStr {
+			case "asc", "ascending":
+				direction = SortAsc
+			case "desc", "descending":
+				direction = SortDesc
+			default:
+				return nil, httpio.NewBadRequestMessagef("invalid sort direction: %s (must be 'asc' or 'desc')", dirStr)
+			}
+		} else {
+			jsonFieldName = sortPart
+		}
+
+		// Convert JSON field name to struct field name
+		if field, found := d.requestFieldMapper.StructFieldName(jsonFieldName); found {
+			sort.Fields = append(sort.Fields, SortField{
+				Field:     field,
+				Direction: direction,
+			})
+		} else {
+			return nil, httpio.NewBadRequestMessagef("unknown sort field: %s", jsonFieldName)
+		}
+	}
+
+	if len(sort.Fields) == 0 {
+		return nil, nil
+	}
+
+	return sort, nil
 }
 
 func (d *QueryDecoder[Resource, Request]) parseFilterParam(queryParams url.Values) (searchSet *Search, query url.Values, err error) {

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"strings"
 
+	"github.com/cccteam/ccc/accesstypes"
 	"github.com/go-playground/errors/v5"
 )
 
@@ -22,6 +23,22 @@ const (
 	FullText  SearchType = "fulltext"
 	Ngram     SearchType = "ngram"
 )
+
+type SortDirection string
+
+const (
+	SortAsc  SortDirection = "asc"
+	SortDesc SortDirection = "desc"
+)
+
+type SortField struct {
+	Field     accesstypes.Field
+	Direction SortDirection
+}
+
+type Sort struct {
+	Fields []SortField
+}
 
 type Search struct {
 	typ    SearchType

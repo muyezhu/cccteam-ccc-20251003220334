@@ -230,7 +230,7 @@ func TestQueryDecoder_parseQuery(t *testing.T) {
 				t.Fatalf("NewQueryDecoder should not fail with default setup for test case %s: %v", tt.name, err)
 			}
 
-			columnFields, searchSet, parsedAST, err := decoder.parseQuery(tt.queryValues)
+			columnFields, searchSet, parsedAST, _, err := decoder.parseQuery(tt.queryValues)
 
 			if tt.wantErr {
 				if err == nil {
