@@ -27,6 +27,7 @@ type QuerySet[Resource Resourcer] struct {
 	userPermissions        UserPermissions
 	requiredPermission     accesstypes.Permission
 	filterAst              ExpressionNode
+	sortFields             []SortField
 }
 
 func NewQuerySet[Resource Resourcer](rMeta *ResourceMetadata[Resource]) *QuerySet[Resource] {
@@ -61,7 +62,12 @@ func (q *QuerySet[Resource]) EnableUserPermissionEnforcement(rSet *ResourceSet[R
 }
 
 func (q *QuerySet[Resource]) checkPermissions(ctx context.Context) error {
-	fields := q.Fields()
+	fields := slices.Clone(q.Fields())
+	for _, sortField := range q.sortFields {
+		if !slices.Contains(fields, sortField.Field) {
+			fields = append(fields, sortField.Field)
+		}
+	}
 
 	if len(fields) == 0 && q.returnAccessableFields {
 		return q.addAccessableFields(ctx)
@@ -124,6 +130,14 @@ func (q *QuerySet[Resource]) AddField(field accesstypes.Field) *QuerySet[Resourc
 
 func (q *QuerySet[Resource]) Fields() []accesstypes.Field {
 	return q.fields
+}
+
+func (q *QuerySet[Resource]) SetSort(fields []SortField) {
+	q.sortFields = slices.Clone(fields)
+}
+
+func (q *QuerySet[Resource]) Sort() []SortField {
+	return slices.Clone(q.sortFields)
 }
 
 func (q *QuerySet[Resource]) SetKey(field accesstypes.Field, value any) {
@@ -252,11 +266,17 @@ func (q *QuerySet[Resource]) SpannerStmt() (*SpannerStatement, error) {
 		return nil, errors.Wrap(err, "patcher.Where()")
 	}
 
+	orderBy, err := q.orderByClause()
+	if err != nil {
+		return nil, errors.Wrap(err, "QuerySet.orderByClause()")
+	}
+
 	stmt := spanner.NewStatement(fmt.Sprintf(`
-			SELECT
-				%s
-			FROM %s
-			%s`, columns, q.Resource(), where.SQL,
+                        SELECT
+                                %s
+                        FROM %s
+                        %s
+                        %s`, columns, q.Resource(), where.SQL, orderBy,
 	))
 	maps.Insert(stmt.Params, maps.All(where.SpannerParams))
 
@@ -311,11 +331,17 @@ func (q *QuerySet[Resource]) PostgresStmt() (*PostgresStatement, error) {
 		return nil, errors.Wrap(err, "patcher.Where()")
 	}
 
+	orderBy, err := q.orderByClause()
+	if err != nil {
+		return nil, errors.Wrap(err, "QuerySet.orderByClause()")
+	}
+
 	sql := fmt.Sprintf(`
-			SELECT
-				%s
-			FROM %s
-			%s`, columns, q.Resource(), where.SQL,
+                        SELECT
+                                %s
+                        FROM %s
+                        %s
+                        %s`, columns, q.Resource(), where.SQL, orderBy,
 	)
 
 	resolvedSQL, err := substituteSQLParams(where.SQL, where.PostgreSQLParams, Spanner)
@@ -385,6 +411,36 @@ func (q *QuerySet[Resource]) SetWhereClause(qc QueryClause) {
 
 func (q *QuerySet[Resource]) SetFilterAst(ast ExpressionNode) {
 	q.filterAst = ast
+}
+
+func (q *QuerySet[Resource]) orderByClause() (string, error) {
+	if len(q.sortFields) == 0 {
+		return "", nil
+	}
+
+	columns := make([]string, len(q.sortFields))
+	for i, sortField := range q.sortFields {
+		c, ok := q.rMeta.fieldMap[sortField.Field]
+		if !ok {
+			return "", errors.Newf("field %s not found in struct", sortField.Field)
+		}
+
+		direction := "ASC"
+		if sortField.Direction == SortDescending {
+			direction = "DESC"
+		}
+
+		switch q.rMeta.dbType {
+		case SpannerDBType:
+			columns[i] = fmt.Sprintf("`%s` %s", c.tag, direction)
+		case PostgresDBType:
+			columns[i] = fmt.Sprintf(`"%s" %s`, c.tag, direction)
+		default:
+			return "", errors.Newf("unsupported dbType: %s", q.rMeta.dbType)
+		}
+	}
+
+	return "ORDER BY " + strings.Join(columns, ", "), nil
 }
 
 func moreThan(cnt int, exp ...bool) bool {

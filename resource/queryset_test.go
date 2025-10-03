@@ -1,6 +1,9 @@
 package resource
 
 import (
+	"strings"
+	"testing"
+
 	"github.com/cccteam/ccc/accesstypes"
 )
 
@@ -14,6 +17,66 @@ type SpannerStruct struct {
 
 func (SpannerStruct) Resource() accesstypes.Resource {
 	return "SpannerStructs"
+}
+
+type sortSpannerResource struct {
+	Name string `spanner:"name"`
+	Age  int    `spanner:"age"`
+}
+
+func (sortSpannerResource) Resource() accesstypes.Resource {
+	return "SortSpanner"
+}
+
+func (sortSpannerResource) DefaultConfig() Config {
+	return Config{DBType: SpannerDBType}
+}
+
+type sortPostgresResource struct {
+	Name string `postgres:"name"`
+	Age  int    `postgres:"age"`
+}
+
+func (sortPostgresResource) Resource() accesstypes.Resource {
+	return "SortPostgres"
+}
+
+func (sortPostgresResource) DefaultConfig() Config {
+	return Config{DBType: PostgresDBType}
+}
+
+func TestQuerySet_SpannerStmt_OrderBy(t *testing.T) {
+	t.Parallel()
+
+	q := NewQuerySet(NewResourceMetadata[sortSpannerResource]())
+	q.AddField("Name")
+	q.SetSort([]SortField{{Field: "Name", Direction: SortAscending}, {Field: "Age", Direction: SortDescending}})
+
+	stmt, err := q.SpannerStmt()
+	if err != nil {
+		t.Fatalf("SpannerStmt() error = %v", err)
+	}
+
+	if !strings.Contains(stmt.Statement.SQL, "ORDER BY `name` ASC, `age` DESC") {
+		t.Fatalf("ORDER BY clause missing or incorrect: %s", stmt.Statement.SQL)
+	}
+}
+
+func TestQuerySet_PostgresStmt_OrderBy(t *testing.T) {
+	t.Parallel()
+
+	q := NewQuerySet(NewResourceMetadata[sortPostgresResource]())
+	q.AddField("Name")
+	q.SetSort([]SortField{{Field: "Name", Direction: SortAscending}, {Field: "Age", Direction: SortDescending}})
+
+	stmt, err := q.PostgresStmt()
+	if err != nil {
+		t.Fatalf("PostgresStmt() error = %v", err)
+	}
+
+	if !strings.Contains(stmt.SQL, `ORDER BY "name" ASC, "age" DESC`) {
+		t.Fatalf("ORDER BY clause missing or incorrect: %s", stmt.SQL)
+	}
 }
 
 // func TestQuerySet_Columns(t *testing.T) {

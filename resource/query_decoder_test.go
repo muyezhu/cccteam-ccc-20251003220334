@@ -51,6 +51,7 @@ func TestQueryDecoder_parseQuery(t *testing.T) {
 		expectedASTString    string
 		expectedSearchSet    *Search
 		expectedColumnFields []accesstypes.Field
+		expectedSortFields   []SortField
 		expectedErrMsg       string
 		expectConflictError  bool
 	}{
@@ -60,6 +61,35 @@ func TestQueryDecoder_parseQuery(t *testing.T) {
 			queryValues:          url.Values{"columns": []string{"name,age"}},
 			wantErr:              false,
 			expectedColumnFields: []accesstypes.Field{"Name", "Age"},
+		},
+		{
+			name:               "sort only",
+			queryValues:        url.Values{"sort": []string{"+name,-age"}},
+			expectedSortFields: []SortField{{Field: "Name", Direction: SortAscending}, {Field: "Age", Direction: SortDescending}},
+		},
+		{
+			name:           "sort unknown field",
+			queryValues:    url.Values{"sort": []string{"name,unknown"}},
+			wantErr:        true,
+			expectedErrMsg: "unknown sort column: unknown",
+		},
+		{
+			name:           "sort duplicate field",
+			queryValues:    url.Values{"sort": []string{"name,-name"}},
+			wantErr:        true,
+			expectedErrMsg: "duplicate sort column: name",
+		},
+		{
+			name:           "sort empty field",
+			queryValues:    url.Values{"sort": []string{",name"}},
+			wantErr:        true,
+			expectedErrMsg: "empty sort field",
+		},
+		{
+			name:           "sort with search",
+			queryValues:    url.Values{"sort": []string{"name"}, "SearchTokens": []string{"value"}},
+			wantErr:        true,
+			expectedErrMsg: "cannot use 'sort' parameter alongside 'search' parameter",
 		},
 		{
 			name:                 "columns with valid filter",
@@ -230,7 +260,7 @@ func TestQueryDecoder_parseQuery(t *testing.T) {
 				t.Fatalf("NewQueryDecoder should not fail with default setup for test case %s: %v", tt.name, err)
 			}
 
-			columnFields, searchSet, parsedAST, err := decoder.parseQuery(tt.queryValues)
+			columnFields, sortFields, searchSet, parsedAST, err := decoder.parseQuery(tt.queryValues)
 
 			if tt.wantErr {
 				if err == nil {
@@ -259,6 +289,13 @@ func TestQueryDecoder_parseQuery(t *testing.T) {
 				isNilOrEmpty := func(s []accesstypes.Field) bool { return s == nil || len(s) == 0 }
 				if !(tt.wantErr && isNilOrEmpty(tt.expectedColumnFields) && isNilOrEmpty(columnFields)) {
 					t.Errorf("ColumnFields mismatch for test '%s':\nExpected: %#v\nActual:   %#v", tt.name, tt.expectedColumnFields, columnFields)
+				}
+			}
+
+			if !reflect.DeepEqual(tt.expectedSortFields, sortFields) {
+				isNilOrEmpty := func(s []SortField) bool { return s == nil || len(s) == 0 }
+				if !(tt.wantErr && isNilOrEmpty(tt.expectedSortFields) && isNilOrEmpty(sortFields)) {
+					t.Errorf("SortFields mismatch for test '%s':\nExpected: %#v\nActual:   %#v", tt.name, tt.expectedSortFields, sortFields)
 				}
 			}
 
